@@ -91,7 +91,8 @@ public final class ScanConsumer implements AutoCloseable {
     /**
      * Processes the next records, if any.
      *
-     * <p>How failures are handled:
+     * <p>In short, a retry means "try again right now", and {@code seek()} means "this cannot work at the moment, come
+     * back to the same scan shortly". How failures are handled:
      * <ol>
      *   <li>A failed scan is tried up to {@value #MAX_ATTEMPTS} times, right here, with a pause that doubles each time.
      *   <li>If the scan itself is the problem, it then goes to the dead-letter topic, and the next one is processed.
@@ -105,6 +106,13 @@ public final class ScanConsumer implements AutoCloseable {
      * <p>Why not loop here until the database is back? Kafka's {@code poll()} would not be called meanwhile. After
      * {@code max.poll.interval.ms} (5 minutes by default) Kafka would take this consumer for stuck and give its
      * partitions to another one.
+     *
+     * <p>Going back and waiting is a crude circuit breaker: no scan is lost, but a database that is down still gets
+     * new attempts all the time. A real one would stop for longer, say 30 seconds, and then test the database with one
+     * scan. It would still need the {@code seek()}, and it would have to keep calling Kafka's {@code poll()} while it
+     * waits, with the partitions paused by {@code pause()} so that no records arrive. Partitions assigned in the
+     * meantime must be paused too. That is worth having in production, where many consumers could otherwise overload a
+     * database that is trying to recover. It is left out here because it has nothing to do with duplicates.
      */
     public void poll() {
         // Ask Kafka for the next records. Waits up to POLL_TIMEOUT, and may return none. The client now remembers a
@@ -133,6 +141,7 @@ public final class ScanConsumer implements AutoCloseable {
         }
 
         // The database or Kafka has a problem, which is probably still there. Wait a moment before the next round.
+        // This is where a circuit breaker would wait longer, see above.
         if (failed) {
             sleep(retryPause);
         }
